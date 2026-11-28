@@ -8,12 +8,25 @@ Local:
 Render (ou similar): veja o LEIA-ME.txt.
 As salas ficam em memoria; reiniciar o servidor apaga todas.
 """
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 
 from salas import PROTO, Client, Hub
 
-app = FastAPI(title="Volei de Praia - Servidor Online", version="2.0.0")
 hub = Hub()
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    hub.start_reaper()          # derruba conexoes mortas e vagas expiradas
+    try:
+        yield
+    finally:
+        hub.stop_reaper()
+
+
+app = FastAPI(title="Volei de Praia - Servidor Online", version="3.0.0", lifespan=lifespan)
 
 
 @app.get("/")
@@ -29,7 +42,7 @@ async def health():
 @app.websocket("/ws")
 async def websocket_endpoint(ws: WebSocket):
     await ws.accept()
-    client = Client(ws.send_text)
+    client = Client(ws.send_text, ws.close)
     await hub.on_connect(client)
     try:
         while True:
