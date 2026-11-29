@@ -26,7 +26,7 @@ GROUND = 640.0
 NET_X, NET_HALF, NET_TOP = 640.0, 8.0, 420.0
 BALL_R, PLAYER_R, PLAYER_CY = 22.0, 60.0, 70.0
 BALL_G, PLAYER_G = 1300.0, 2600.0
-PLAYER_SPEED, JUMP_V = 430.0, 1000.0
+PLAYER_SPEED, JUMP_V = 480.0, 1000.0
 HIT_REACH, HIT_TIME = 135.0, 0.22
 HIT_BUFFER = 0.12          # tolera apertar "bater" um pouco antes de poder
 POINTS_TO_WIN = 15
@@ -34,21 +34,27 @@ POINTS_OPTIONS = (7, 11, 15, 21)
 HOME_X = 960.0
 STEP = 1.0 / 120.0         # passo fixo da simulacao
 
-SERVE_READY = 0.8          # tempo ate o saque liberar
-SERVE_AUTO = 9.0           # saque automatico se ninguem bater
+SERVE_READY = 0.5          # tempo ate o saque liberar
+SERVE_AUTO = 6.0           # saque automatico se ninguem bater
 SERVE_ZONE = 220.0         # o sacador fica pelo menos isto longe da rede
 SERVE_VY = -780.0
-RALLY_BOOST_FROM = 6       # a partir deste toque a bola acelera
-RALLY_BOOST_STEP = 0.04
-RALLY_BOOST_MAX = 0.70
+RALLY_BOOST_FROM = 2       # a partir deste toque a bola acelera
+RALLY_BOOST_STEP = 0.30
+RALLY_BOOST_MAX = 2.40
 
 SERVE, PLAY, POINT, OVER = range(4)
 
 # Dificuldades da CPU
+LINE_MARGIN = 55.0          # linhas da quadra (igual ao desenho 3D): bola caindo fora = ponto do adversario
+FATIGUE_FROM, FATIGUE_RATE, FATIGUE_MIN = 5, 0.05, 0.45   # a CPU cansa em rallies longos
+OUT_MARGIN = 150.0          # sem paredes: bola que vai alem da tela e fora (bola morta)
+GROUND_REACH_BONUS = 75.0     # alcance extra dos bracos no chao
+POINT_CAP = 4               # teto do placar: ao chegar em (pontos + 4) vence mesmo sem 2 de diferenca
+
 LEVELS = (
-    dict(name="FÁCIL", speed=0.62, err=85.0, think=(0.55, 1.0), jump=False, power=False, combo=0.0, tip=0.0),
+    dict(name="FÁCIL", speed=0.50, err=160.0, think=(0.70, 1.30), jump=True, power=False, combo=0.0, tip=0.0),
     dict(name="MÉDIO", speed=0.85, err=40.0, think=(0.35, 0.85), jump=True, power=False, combo=0.30, tip=0.0),
-    dict(name="DIFÍCIL", speed=1.0, err=24.0, think=(0.18, 0.45), jump=True, power=True, combo=0.80, tip=0.20),
+    dict(name="DIFÍCIL", speed=1.0, err=34.0, think=(0.18, 0.44), jump=True, power=True, combo=0.80, tip=0.20),
 )
 
 
@@ -70,6 +76,24 @@ def spike_angle(x0, y0, speed, a_target):
             return a
         a -= 0.03
     return -0.55
+
+
+def launch(x0, y0, xt, T, drag=0.15):
+    """Velocidade (vx, vy) para a bola sair de (x0, y0) e cair no chao em x = xt apos T segundos.
+    Se nao passar por cima da rede, aumenta o tempo de voo (arco maior) ate passar."""
+    yt = GROUND - BALL_R
+    limit = NET_TOP - BALL_R - 10.0
+    for _ in range(18):
+        vx = (xt - x0) * drag / (1.0 - math.exp(-drag * T))
+        vy = (yt - y0 - 0.5 * BALL_G * T * T) / T
+        k = (NET_X - x0) * drag / vx if abs(vx) > 1e-6 else 2.0
+        if (NET_X - x0) * (xt - NET_X) < 0.0 or k >= 0.999 or k <= 0.0:
+            break                                   # alvo do mesmo lado da rede
+        tn = -math.log(1.0 - k) / drag
+        if y0 + vy * tn + 0.5 * BALL_G * tn * tn <= limit:
+            break
+        T *= 1.08
+    return vx, vy
 
 
 class Input:
@@ -101,6 +125,7 @@ class Player:
         self.anim = 0.0
         self.last_move = 0.0
         self.last_down = False
+        self.hit_kind = "attack"
 
 
 class Ball:
@@ -227,7 +252,7 @@ class Match:
         self.server = scorer
         self.fault_by = -1
         self.state = POINT
-        self.timer = 1.5
+        self.timer = 0.9
 
     def pop_events(self):
         ev = self.events
@@ -273,10 +298,10 @@ class Match:
         to_opp = 1.0 if p.side == 0 else -1.0
         hold = 0.0 if auto else p.last_move * to_opp
         if p.last_down and not auto:
-            vx, vy = to_opp * 300.0, -700.0
+            xt, T = NET_X + to_opp * 170.0, 0.80                 # saque curto
         else:
-            vx, vy = to_opp * (400.0 + 130.0 * hold), SERVE_VY
-        b.vx, b.vy = vx, vy
+            xt, T = NET_X + to_opp * (330.0 + 170.0 * hold), 0.95 - 0.12 * hold
+        b.vx, b.vy = launch(b.x, b.y, xt, T)
         b.last_side = p.side
         b.touches = 1
         self.rally = 1
@@ -294,7 +319,9 @@ class Match:
         cx, cy = p.x, p.y - PLAYER_CY
         dx, dy = b.x - cx, b.y - cy
         d = math.sqrt(dx * dx + dy * dy)
-        if d > HIT_REACH:
+        # No chão, o alcance inclui a extensão dos braços acima da cabeça.
+        reach_limit = HIT_REACH + (GROUND_REACH_BONUS if p.on_ground else 0.0)
+        if d > reach_limit:
             return
         if d < 0.001:
             d = 0.001
@@ -304,38 +331,42 @@ class Match:
         boost = self.rally_boost()
         airborne = not p.on_ground
         above = dy < -10.0 and dx * to_opp > -25.0
-        a_hi = clampf(0.30 + (-dy) / HIT_REACH * 0.45, 0.30, 0.78)
-        kind = "h"
+        a_hi = clampf(0.30 + (-dy) / reach_limit * 0.45, 0.30, 0.78)
+        kind = "attack"
         done = False
+        jit = self.rng.uniform(-28.0, 28.0)
+        opp = self.pl[1 - p.side]
+        opp_d = abs(opp.x - NET_X)
+        away = 500.0 if opp_d < 330.0 else 160.0          # manda para longe de onde o adversario esta
+        manual = abs(hold) > 0.55                         # segurando frente/tras o jogador escolhe
         if p.last_down and airborne and above:
-            # largada: toque suave que cai logo depois da rede
-            a_try = spike_angle(b.x, b.y, 300.0, 0.35)
-            if a_try >= -0.05:
-                b.vx = to_opp * 300.0 * math.cos(a_try)
-                b.vy = 300.0 * math.sin(a_try)
-                done = True
-        elif p.last_down and not airborne:
-            # levantada: bola alta e quase parada para o proprio ataque
-            b.vx = to_opp * (90.0 + 60.0 * hold)
-            b.vy = -1000.0
+            # Largada: toque leve, cai logo depois da rede.
+            b.vx, b.vy = launch(b.x, b.y, NET_X + to_opp * (85.0 + 0.3 * jit), 0.62)
+            kind = "tip"
             done = True
-        elif airborne and above:
-            # cortada: so se a geometria permite passar a rede
-            sp_speed = (640.0 if hold == 0 else (820.0 if hold > 0 else 430.0)) * boost
-            a_try = spike_angle(b.x, b.y, sp_speed, a_hi)
-            if a_try >= -0.30:
-                b.vx = to_opp * sp_speed * math.cos(a_try)
-                b.vy = sp_speed * math.sin(a_try)
-                kind = "s" if a_try >= 0.05 else "h"
-                done = True
+        elif p.last_down:
+            # Levantamento/manchete: sobe em arco alto, quase parado na horizontal.
+            b.vx = to_opp * (55.0 + 35.0 * hold)
+            b.vy = -760.0
+            kind = "set"
+            done = True
+        elif above:
+            # ATAQUE: alvo + tempo de voo. Quanto mais alto e mais PERTO DA REDE, mais
+            # rapido e mais ingreme (so la o tempo curto ainda passa por cima da rede).
+            height_factor = clampf((-dy - 5.0) / 105.0, 0.0, 1.0)
+            depth = (250.0 + 190.0 * hold + 80.0 * height_factor + (40.0 if airborne else 0.0)) if manual else (away + 40.0 * height_factor)
+            depth += jit
+            T = (0.80 - 0.16 * height_factor - 0.10 * (1.0 if airborne else 0.0) - 0.08 * hold) / boost
+            b.vx, b.vy = launch(b.x, b.y, NET_X + to_opp * clampf(depth, 110.0, 640.0), max(0.27, T))
+            kind = "attack"
+            done = True
         if not done:
-            vx = to_opp * 420.0 + nx * 150.0
-            if hold > 0.1:
-                vx *= 1.3
-            elif hold < -0.1:
-                vx *= 0.55
-            b.vx = vx * boost
-            b.vy = -920.0 + (ny * 350.0 if ny < 0 else 0.0)
+            # Bola baixa/longe: sobe em arco para o fundo do campo adversario.
+            depth = (330.0 + 150.0 * hold) if manual else (away * 0.9 + 60.0)
+            depth += jit
+            T = (0.98 - 0.16 * hold) / boost
+            b.vx, b.vy = launch(b.x, b.y, NET_X + to_opp * clampf(depth, 150.0, 600.0), max(0.42, T))
+        p.hit_kind = kind
         self.touch(p)
         self.events.append("hit")
         self.fx.append((kind, b.x, b.y))
@@ -345,6 +376,8 @@ class Match:
     def update_player(self, i, dt, inp):
         p = self.pl[i]
         speed = PLAYER_SPEED * (self.levels[i]["speed"] if self.is_ai(i) else 1.0)
+        if self.is_ai(i) and self.rally > FATIGUE_FROM:
+            speed *= max(FATIGUE_MIN, 1.0 - FATIGUE_RATE * (self.rally - FATIGUE_FROM))      # cansaco: rally eterno nao existe
         serving = (self.state == SERVE and i == self.server)
         ev = move_player(p, dt, inp.left, inp.right, inp.jump, speed, serving)
         p.last_down = bool(inp.down)
@@ -380,22 +413,16 @@ class Match:
         b.ang += b.vx * dt / BALL_R
 
         sp = math.sqrt(b.vx * b.vx + b.vy * b.vy)
-        if sp > 1500.0:
-            b.vx *= 1500.0 / sp
-            b.vy *= 1500.0 / sp
+        if sp > 2600.0:
+            b.vx *= 2600.0 / sp
+            b.vy *= 2600.0 / sp
 
-        # paredes e teto
-        if b.x < BALL_R:
-            b.x = BALL_R
-            b.vx = abs(b.vx) * 0.9
-            self.events.append("wall")
-        if b.x > W - BALL_R:
-            b.x = W - BALL_R
-            b.vx = -abs(b.vx) * 0.9
-            self.events.append("wall")
-        if b.y < BALL_R:
-            b.y = BALL_R
-            b.vy = abs(b.vy) * 0.9
+        # SEM paredes laterais: se a bola passa muito alem da tela, ela esta fora (bola morta).
+        if (b.x < -OUT_MARGIN or b.x > W + OUT_MARGIN) and self.state == PLAY and self.fault_by < 0:
+            self.events.append("out")
+            self.fx.append(("o", min(max(b.x, 0.0), float(W)), b.y))
+            self.award_point(1 - b.last_side)
+            return
 
         # rede (retangulo)
         cx = clampf(b.x, NET_X - NET_HALF, NET_X + NET_HALF)
@@ -438,7 +465,13 @@ class Match:
         # chao = ponto
         if b.y + BALL_R >= GROUND and self.state == PLAY and self.fault_by < 0:
             b.y = GROUND - BALL_R
-            self.award_point(1 if b.x < NET_X else 0)
+            if b.x < LINE_MARGIN or b.x > W - LINE_MARGIN:
+                # BOLA FORA: o ponto e do adversario de quem tocou por ultimo
+                self.events.append("out")
+                self.fx.append(("o", b.x, b.y))
+                self.award_point(1 - b.last_side)
+            else:
+                self.award_point(1 if b.x < NET_X else 0)
 
     # ---------------- IA ----------------
     def predict_ball_x(self, y_target):
@@ -448,12 +481,7 @@ class Match:
         if t < 0:
             t = 0.0
         px = b.x + b.vx * t
-        min_x = BALL_R
-        span = (W - BALL_R) - BALL_R
-        q = (px - min_x) % (2.0 * span)
-        if q > span:
-            q = 2.0 * span - q
-        return min_x + q
+        return px
 
     def ai_think(self, dt, side=1):
         """Controles da CPU do lado 'side' (0 ou 1), conforme a dificuldade dela."""
@@ -470,7 +498,7 @@ class Match:
         if st.timer <= 0.0:
             lo, hi = lv["think"]
             st.timer = self.rng.uniform(lo, hi)
-            st.err = self.rng.uniform(-1.0, 1.0) * lv["err"]
+            st.err = self.rng.uniform(-1.0, 1.0) * lv["err"] * (1.0 + 1.3 * (self.rally_boost() - 1.0))
             st.hold = 1 if (lv["power"] or self.rng.random() < 0.4) else 0
             st.combo = self.rng.random() < lv["combo"]
             st.tip = self.rng.random() < lv["tip"]
@@ -559,8 +587,9 @@ class Match:
         elif self.state == POINT:
             self.timer -= dt
             if self.timer <= 0.0:
-                win = (max(self.score) >= self.points and
-                       abs(self.score[0] - self.score[1]) >= 2)
+                win = ((max(self.score) >= self.points and
+                        abs(self.score[0] - self.score[1]) >= 2) or
+                       max(self.score) >= self.points + POINT_CAP)
                 if win:
                     self.state = OVER
                     self.events.append("win")
@@ -585,7 +614,7 @@ class Match:
         def pl(p):
             return [round(p.x, 1), round(p.y, 1), round(p.vx, 1), round(p.vy, 1),
                     round(max(p.hit_timer, 0.0), 3), round(p.anim, 2),
-                    int(p.last_move), 1 if p.on_ground else 0]
+                    int(p.last_move), 1 if p.on_ground else 0, getattr(p, "hit_kind", "attack")]
         b = self.ball
         snap = {
             "t": "s",
