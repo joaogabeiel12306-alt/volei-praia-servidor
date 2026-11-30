@@ -13,7 +13,7 @@ Novidades da v7
   - MIRA: segurar para frente = forte, para tras = suave, BAIXO = largada.
   - So se bate na bola do SEU lado da rede.
   - Saque de verdade (bola sobe quando o sacador bate), com area de saque.
-  - Quique no corpo nao conta toque; so golpes de verdade contam.
+  - v17: quique no corpo CONTA como toque (3 por lado, o 4o e falta).
   - O rally acelera depois de muitos toques (acaba o rally eterno).
   - IA com 3 dificuldades; pontos para vencer configuravel.
 """
@@ -136,6 +136,7 @@ class Player:
         self.last_move = 0.0
         self.last_down = False
         self.hit_kind = "attack"
+        self.contact_t = 0.0      # ha quanto tempo a bola esta encostada no corpo (v17)
 
 
 class Ball:
@@ -258,6 +259,7 @@ class Match:
             a.wait = -1.0
 
     def award_point(self, scorer):
+        self.ball.wob_t = 0.0                   # sem desvio pendente depois do ponto
         self.score[scorer] += 1
         self.events.append("point")
         self.fx.append(("p", self.ball.x, self.ball.y))
@@ -308,6 +310,7 @@ class Match:
         """Saque: a bola sobe e vai para o outro lado. Segurar frente = forte,
         tras = suave, BAIXO = saque curto."""
         b = self.ball
+        b.wob_t = 0.0
         to_opp = 1.0 if p.side == 0 else -1.0
         hold = 0.0 if auto else p.last_move * to_opp
         if p.last_down and not auto:
@@ -486,21 +489,35 @@ class Match:
                 b.vx -= 1.6 * vn * nx
                 b.vy -= 1.6 * vn * ny
 
-        # corpo dos jogadores (quique passivo; NAO conta como toque)
+        # corpo dos jogadores (v17): QUALQUER contato do corpo com a bola e toque.
+        # - contato novo (a bola chegou e bateu) conta;
+        # - contato continuo (bola "equilibrada" na cabeca) conta de novo a cada 0,30 s.
+        # Assim nao existe embaixadinha nem equilibrio infinito: 3 toques por lado, o 4o e falta.
         for p in self.pl:
             cx, cy = p.x, p.y - PLAYER_CY
             dx, dy = b.x - cx, b.y - cy
             rr = BALL_R + PLAYER_R
             d2 = dx * dx + dy * dy
-            if d2 < rr * rr and d2 > 0.0001:
+            if d2 < (rr + 1.5) * (rr + 1.5) and d2 > 0.0001:
                 d = math.sqrt(d2)
                 nx, ny = dx / d, dy / d
-                b.x = cx + nx * rr
-                b.y = cy + ny * rr
-                vn = (b.vx - p.vx) * nx + (b.vy - p.vy) * ny
-                if vn < 0:
-                    b.vx -= 1.7 * vn * nx
-                    b.vy -= 1.7 * vn * ny
+                if d < rr:
+                    b.x = cx + nx * rr
+                    b.y = cy + ny * rr
+                    vn = (b.vx - p.vx) * nx + (b.vy - p.vy) * ny
+                    if vn < 0:
+                        b.vx -= 1.7 * vn * nx
+                        b.vy -= 1.7 * vn * ny
+                fresh = p.contact_t <= 0.0
+                p.contact_t += dt
+                if self.state == PLAY and self.fault_by < 0 and p.touch_cd <= 0.0 and (fresh or p.contact_t >= 0.30):
+                    p.contact_t = 0.0001
+                    self.touch(p)
+                    b.wob_t = 0.0
+                    self.events.append("bump")
+                    self.fx.append(("b", b.x, b.y))
+            else:
+                p.contact_t = 0.0
 
         # chao = ponto
         if b.y + BALL_R >= GROUND and self.state == PLAY and self.fault_by < 0:
