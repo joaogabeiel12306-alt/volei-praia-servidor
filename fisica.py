@@ -24,6 +24,7 @@ import random
 W, H = 1280, 720
 GROUND = 640.0
 NET_X, NET_HALF, NET_TOP = 640.0, 8.0, 420.0
+NET_BOT = NET_TOP + 100.0       # a rede tem 1 m de altura (v18): nao vai ate o chao; por baixo e falta
 BALL_R, PLAYER_R, PLAYER_CY = 22.0, 60.0, 70.0
 BALL_G, PLAYER_G = 1300.0, 2600.0
 PLAYER_SPEED, JUMP_V = 430.0, 1000.0
@@ -444,6 +445,7 @@ class Match:
                 b.vx *= b.wob_fx
                 b.vy += b.wob_dvy
                 self.fx.append(("w", b.x, b.y))
+        old_x = b.x
         b.vy += BALL_G * dt
         b.vx *= (1.0 - 0.15 * dt)
         b.x += b.vx * dt
@@ -469,7 +471,7 @@ class Match:
 
         # rede (retangulo)
         cx = clampf(b.x, NET_X - NET_HALF, NET_X + NET_HALF)
-        cy = clampf(b.y, NET_TOP, GROUND)
+        cy = clampf(b.y, NET_TOP, NET_BOT)
         dx, dy = b.x - cx, b.y - cy
         d2 = dx * dx + dy * dy
         if d2 < BALL_R * BALL_R:
@@ -488,6 +490,14 @@ class Match:
                 self.fx.append(("n", b.x, b.y))
                 b.vx -= 1.6 * vn * nx
                 b.vy -= 1.6 * vn * ny
+
+        # v18: a bola cruzou o plano da rede POR BAIXO da rede = falta de quem tocou por ultimo
+        if (self.state == PLAY and self.fault_by < 0 and (old_x - NET_X) * (b.x - NET_X) < 0.0
+                and b.y >= NET_BOT + BALL_R * 0.5):
+            self.events.append("out")
+            self.fx.append(("o", b.x, b.y))
+            self.award_point(1 - b.last_side)
+            return
 
         # corpo dos jogadores (v17): QUALQUER contato do corpo com a bola e toque.
         # - contato novo (a bola chegou e bateu) conta;
