@@ -17,7 +17,8 @@ Protocolo (JSON, uma mensagem por frame de WebSocket)
     {"a":"resume","code":"K7M2Q","tok":"..."}   volta apos queda
     {"a":"leave"}
     {"a":"in","l":0,"r":1,"j":0,"d":0}     controles atuais
-    {"a":"hit"}                            clique de bater
+    {"a":"hit"}                            clique de bater LEVE (pingo/manchete)
+    {"a":"hit","s":1}                      clique de bater FORTE (corte/batida) - v20
     {"a":"rematch"}                        quer revanche
     {"a":"ping","ts":123.4}
   servidor -> cliente:
@@ -273,7 +274,10 @@ class Hub:
         elif action == "hit":
             room = client.room
             if room and room.match and client.slot in (0, 1):
-                room.inputs[client.slot].hit = True
+                if data.get("s"):
+                    room.inputs[client.slot].strong = True      # ataque FORTE (v20)
+                else:
+                    room.inputs[client.slot].hit = True         # ataque LEVE (e clientes antigos)
         elif action == "ping":
             ts = data.get("ts")
             await client.send({"t": "pong", "ts": ts if isinstance(ts, (int, float)) else 0})

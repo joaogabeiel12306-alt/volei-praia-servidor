@@ -108,8 +108,9 @@ def launch(x0, y0, xt, T, drag=0.15):
 
 
 class Input:
-    """Estado dos controles de um jogador. 'hit' e um clique (e consumido)."""
-    __slots__ = ("left", "right", "jump", "down", "hit")
+    """Estado dos controles de um jogador. 'hit' (ataque LEVE: pingo / manchete) e 'strong'
+    (ataque FORTE: corte / batida) sao cliques (consumidos)."""
+    __slots__ = ("left", "right", "jump", "down", "hit", "strong")
 
     def __init__(self):
         self.left = False
@@ -117,6 +118,7 @@ class Input:
         self.jump = False
         self.down = False
         self.hit = False
+        self.strong = False
 
 
 class Player:
@@ -138,6 +140,8 @@ class Player:
         self.last_down = False
         self.hit_kind = "attack"
         self.contact_t = 0.0      # ha quanto tempo a bola esta encostada no corpo (v17)
+        self.hit_strong = False   # o golpe atual e FORTE (v20)? senao e LEVE
+        self.pending_strong = False
 
 
 class Ball:
@@ -315,7 +319,9 @@ class Match:
         to_opp = 1.0 if p.side == 0 else -1.0
         hold = 0.0 if auto else p.last_move * to_opp
         if p.last_down and not auto:
-            vx, vy = to_opp * 300.0, -700.0
+            vx, vy = to_opp * 300.0, -700.0                      # saque curto (segurando BAIXO)
+        elif p.hit_strong and not auto:
+            vx, vy = to_opp * (540.0 + 120.0 * hold), SERVE_VY   # saque FORTE
         else:
             vx, vy = to_opp * (400.0 + 130.0 * hold), SERVE_VY
         b.vx, b.vy = vx, vy
@@ -351,15 +357,14 @@ class Match:
         kind = "attack"
         done = False
         b.wob_t = 0.0
-        if p.last_down and airborne and above:
-            # Largada: toque leve, direcionado para cair logo depois da rede.
-            a_try = spike_angle(b.x, b.y, 300.0, 0.35)
-            if a_try >= -0.05:
-                b.vx = to_opp * 300.0 * math.cos(a_try)
-                b.vy = 300.0 * math.sin(a_try)
-                kind = "tip"
-                done = True
-        elif p.last_down:
+        light = not p.hit_strong                      # ATAQUE LEVE (bolinha) x FORTE (quadrado)
+        if light and airborne and above:
+            # PINGO (largada): toque leve, cai logo depois da rede. De longe vira um arco curto.
+            jit0 = self.rng.uniform(-10.0, 10.0)
+            b.vx, b.vy = launch(b.x, b.y, NET_X + to_opp * (105.0 + 45.0 * max(0.0, hold) + jit0), 0.62)
+            kind = "tip"
+            done = True
+        elif light:
             # Levantamento/manchete: perde velocidade horizontal e sobe em arco alto.
             b.vx = to_opp * (55.0 + 35.0 * hold)
             b.vy = -760.0
@@ -421,10 +426,13 @@ class Match:
         p.hit_cd -= dt
         p.touch_cd -= dt
         p.hit_buf -= dt
-        if inp.hit:
+        if inp.hit or inp.strong:
+            p.pending_strong = bool(inp.strong)          # se apertou os dois, vale o FORTE
             inp.hit = False
+            inp.strong = False
             p.hit_buf = HIT_BUFFER
         if p.hit_buf > 0.0 and p.hit_cd <= 0.0:
+            p.hit_strong = p.pending_strong
             p.hit_buf = 0.0
             p.hit_timer = HIT_TIME
             p.hit_cd = 0.4
@@ -582,7 +590,10 @@ class Match:
                 if self.timer <= 0.0:
                     st.wait -= dt
                     if st.wait <= 0.0:
-                        inp.hit = True
+                        if st.hold > 0 and lv["power"]:
+                            inp.strong = True                # saque FORTE
+                        else:
+                            inp.hit = True                   # saque leve
                         if st.hold > 0 and lv["power"]:
                             if to_opp > 0:
                                 inp.right = True
@@ -608,15 +619,15 @@ class Match:
             d = math.sqrt(ddx * ddx + ddy * ddy)
             near_net_side = (b.x - NET_X) * to_opp < 0.0
             if reach_norm(p, b) < 0.95 and p.hit_cd <= 0.0 and near_net_side:
-                inp.hit = True
+                inp.strong = True                       # por padrao: golpe FORTE
                 first_touch = not (b.last_side == side and b.touches >= 1)
                 if p.on_ground:
                     if st.combo and first_touch:
-                        inp.down = True          # levantada, para atacar depois
+                        inp.strong, inp.hit = False, True   # levantada LEVE, para atacar depois
                 else:
                     if ddy < -10.0:
                         if st.tip:
-                            inp.down = True      # largada
+                            inp.strong, inp.hit = False, True   # pingo (ataque leve)
                         elif lv["power"]:
                             inp.left, inp.right = (to_opp < 0), (to_opp > 0)   # cortada forte
             if (lv["jump"] and p.on_ground and b.vy > 0 and -260.0 < ddy < -70.0
